@@ -263,7 +263,7 @@ async def handle_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if user_id in authenticated_users:
         return
-    if text == PASSWORD:
+    if text in PASSWORD:  # <-- ĐÃ SỬA THÀNH IN
         authenticated_users.add(user_id)
         await update.message.reply_text(INTRO_TEXT)
     else:
