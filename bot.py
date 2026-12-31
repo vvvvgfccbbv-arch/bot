@@ -671,8 +671,16 @@ def main():
     app.add_handler(CallbackQueryHandler(handle_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     print("✅ Bot Yul sẵn sàng!")
-    app.run_polling()
-
+    while True:
+        try:
+            app.run_polling()
+            break
+        except Exception as e:
+            if "Conflict" in str(e):
+                print("⚠️ Xung đột polling, thử lại sau 5 giây...")
+                time.sleep(5)
+                continue
+            raise
 
 if __name__ == "__main__":
     main()
