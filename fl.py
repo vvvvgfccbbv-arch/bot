@@ -1523,7 +1523,6 @@ def _camo_worker_loop(q):
 
     def launch():
         nonlocal cm, browser, page, current_url
-        headless = os.environ.get("FL_CAMOUFOX_HEADLESS", "").strip().lower() in ("1", "true", "yes", "on")
         cm = Camoufox(headless=headless, os=["linux"], humanize=True)
         browser = cm.__enter__()
         page = browser.new_page()
@@ -4861,5 +4860,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
 # del "C:\Users\Administrator\Desktop\yul\a_fl\tik_token_cache.json" & set HTTP_PROXY=& set HTTPS_PROXY=& set ALL_PROXY=& set http_proxy=& set https_proxy=& set all_proxy=& python "C:\Users\Administrator\Desktop\yul\a_fl\fl.py" -w 8
