@@ -1,9 +1,18 @@
+# ============================================================
+# DOCKERFILE - BOT TELEGRAM YUL
+# File: Dockerfile
+# Build: docker build -t yul-bot .
+# Chạy:  docker run -d --name yul-bot yul-bot
+# ============================================================
+
 FROM python:3.12-slim
 
 WORKDIR /app
 
 ENV DEBIAN_FRONTEND=noninteractive
+ENV DISPLAY=:99
 
+# Cài thư viện hệ thống cho Camoufox (Firefox) và Xvfb
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb \
     libgtk-3-0 \
@@ -28,12 +37,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libcairo2 \
     fonts-liberation \
     ca-certificates \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Sao chép danh sách thư viện phụ thuộc
 COPY requirements.txt .
+
+# Cài thư viện Python và tải trình duyệt Camoufox
 RUN pip install --no-cache-dir -r requirements.txt \
     && python -m camoufox fetch
 
+# Sao chép mã nguồn bot và tool
 COPY bot.py .
 COPY fl.py .
 
