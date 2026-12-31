@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.log
+.env
+tik_state.json
+tik_token_cache.json
+tt.txt
+proxies.txt
