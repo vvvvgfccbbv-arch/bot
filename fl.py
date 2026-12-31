@@ -1523,7 +1523,7 @@ def _camo_worker_loop(q):
 
     def launch():
         nonlocal cm, browser, page, current_url
-        cm = Camoufox(headless="virtual", os=["linux"], humanize=True)
+        cm = Camoufox(headless=True, os=["linux"], humanize=True)
         browser = cm.__enter__()
         page = browser.new_page()
         current_url = ""
