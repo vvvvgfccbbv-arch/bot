@@ -354,9 +354,17 @@ def parse_target(raw: str) -> tuple[str | None, str, str]:
 
 
 def build_cmd(mode: str, value: str) -> list[str]:
-    """Tạo lệnh gọi fl.py, ép chế độ web không tương tác."""
+    """Tạo lệnh gọi fl.py, giới hạn luồng và tắt tương tác."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fl.py")
-    cmd = [sys.executable, script, "-u", value, "--web", "2", "--turnstile", "off"]
+    cmd = [
+        sys.executable, script,
+        "-u", value,
+        "--web", "2",
+        "--turnstile", "off",
+        "-w", "8",
+        "-c", "2",
+        "--pace", "2.0",
+    ]
     if mode == "follow":
         cmd += ["-m", "follow"]
     elif mode == "like":
