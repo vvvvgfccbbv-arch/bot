@@ -655,8 +655,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("\n".join(results), parse_mode="HTML")
         return
 
-
 def main():
+    import time
     print("🤖 Yul bot đang khởi động...")
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
