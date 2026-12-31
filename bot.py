@@ -195,7 +195,7 @@ import sys
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 
-BOT_TOKEN = "9230918153:AAHh1AxU4RsOFrNouQ8Db8Z18AHKeRsV1ko"
+BOT_TOKEN = "9185218655:AAGT1wevK6JRq2Cvl64ubK2f67zLzM-Pi8Q"
 PASSWORD = ["yuldz", "Yuldz"]
 authenticated_users = set()
 
