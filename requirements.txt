@@ -1,3 +1,6 @@
 python-telegram-bot==22.8
 requests
 rich
+camoufox[geoip]
+playwright
+browserforge
