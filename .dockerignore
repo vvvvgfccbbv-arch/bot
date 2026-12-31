@@ -1,0 +1,9 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.log
+tik_state.json
+tik_token_cache.json
+tt.txt
+proxies.txt
