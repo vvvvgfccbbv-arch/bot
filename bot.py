@@ -1,7 +1,8 @@
 # ============================================================
 # BOT TELEGRAM - YUL
 # File: bot.py
-# Chức năng: Menu dịch vụ, xác thực, /buff gọi fl.py, log realtime
+# Chức năng: Menu dịch vụ, xác thực, /buff gọi fl.py,
+#            log realtime, /battb và /tattb bật/tắt thông báo
 # ============================================================
 
 # ============================================================
@@ -220,6 +221,9 @@ BUFF_PROCS: dict[int, dict[str, subprocess.Popen]] = {}
 
 # Tác vụ theo dõi log: (chat_id, value) -> asyncio.Task
 LOG_WATCHERS: dict[tuple[int, str], asyncio.Task] = {}
+
+# Trạng thái bật/tắt thông báo log: user_id -> bool (mặc định bật)
+NOTIFY_LOG: dict[int, bool] = {}
 
 # Mẫu nhận diện
 RE_USERNAME = re.compile(r"^[a-zA-Z0-9._]{2,24}$")
@@ -441,7 +445,8 @@ def escape_html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str, proc: subprocess.Popen, path: str):
+async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int,
+                     value: str, proc: subprocess.Popen, path: str):
     """Đọc log mới và gửi về Telegram khi tiến trình còn chạy, chống spam."""
     last_size = os.path.getsize(path) if os.path.exists(path) else 0
     last_content = ""
@@ -460,7 +465,7 @@ async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str
                     last_size = f.tell()
             except Exception:
                 chunk = ""
-        if chunk:
+        if chunk and NOTIFY_LOG.get(user_id, True):
             lines = [strip_ansi(ln) for ln in chunk.splitlines() if ln.strip()]
             filtered = [ln for ln in lines if ln != last_content]
             if filtered:
@@ -477,28 +482,30 @@ async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str
                 except Exception:
                     pass
         if not alive:
-            try:
-                await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=f"✅ Tiến trình <b>{escape_html(value)}</b> đã kết thúc (mã {proc.returncode}).",
-                    parse_mode="HTML"
-                )
-            except Exception:
-                pass
+            if NOTIFY_LOG.get(user_id, True):
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=f"✅ Tiến trình <b>{escape_html(value)}</b> đã kết thúc (mã {proc.returncode}).",
+                        parse_mode="HTML"
+                    )
+                except Exception:
+                    pass
             break
 
 
-def start_log_watcher(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str, proc: subprocess.Popen, path: str):
+def start_log_watcher(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int,
+                      value: str, proc: subprocess.Popen, path: str):
     key = (chat_id, value)
     old = LOG_WATCHERS.get(key)
     if old and not old.done():
         old.cancel()
-    task = asyncio.create_task(watch_log(context, chat_id, value, proc, path))
+    task = asyncio.create_task(watch_log(context, chat_id, user_id, value, proc, path))
     LOG_WATCHERS[key] = task
 
 
 # ============================================================
-# LỆNH /buff, /status, /logs, /stopbuff
+# LỆNH /buff, /status, /logs, /stopbuff, /battb, /tattb
 # ============================================================
 
 async def buff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -586,6 +593,26 @@ async def stopbuff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def battb_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Bật thông báo log."""
+    user_id = update.effective_user.id
+    if user_id not in authenticated_users:
+        await update.message.reply_text("⛔ Bạn chưa xác thực!")
+        return
+    NOTIFY_LOG[user_id] = True
+    await update.message.reply_text("🔔 Đã bật thông báo log.")
+
+
+async def tattb_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Tắt thông báo log."""
+    user_id = update.effective_user.id
+    if user_id not in authenticated_users:
+        await update.message.reply_text("⛔ Bạn chưa xác thực!")
+        return
+    NOTIFY_LOG[user_id] = False
+    await update.message.reply_text("🔕 Đã tắt thông báo log.")
+
+
 # ============================================================
 # XỬ LÝ TIN NHẮN VĂN BẢN
 # ============================================================
@@ -620,7 +647,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if ok:
                 results.append(f"✅ {escape_html(value)} [{mode.upper()}] → {escape_html(msg)}")
                 proc = BUFF_PROCS[user_id][value]
-                start_log_watcher(context, chat_id, value, proc, log_path)
+                start_log_watcher(context, chat_id, user_id, value, proc, log_path)
             else:
                 results.append(f"❌ {escape_html(value)}: {escape_html(msg)}")
         await update.message.reply_text("\n".join(results), parse_mode="HTML")
@@ -637,6 +664,8 @@ def main():
     app.add_handler(CommandHandler("status", status_cmd))
     app.add_handler(CommandHandler("logs", logs_cmd))
     app.add_handler(CommandHandler("stopbuff", stopbuff_cmd))
+    app.add_handler(CommandHandler("battb", battb_cmd))
+    app.add_handler(CommandHandler("tattb", tattb_cmd))
     app.add_handler(CallbackQueryHandler(handle_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     print("✅ Bot Yul sẵn sàng!")
