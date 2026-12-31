@@ -1,9 +1,14 @@
 # ============================================================
+# BOT TELEGRAM - YUL
+# File: bot.py
+# Chức năng: Menu dịch vụ, xác thực, /buff gọi fl.py
+# ============================================================
+
+# ============================================================
 # CHỖ ĐIỀN CHỨC NĂNG (SỬA NỘI DUNG Ở ĐÂY)
 # ============================================================
 
 FEATURES = [
-
     {
         "id": 1,
         "name": "Tut mở ghdt",
@@ -19,7 +24,6 @@ BƯỚC 3 : HIỆN ĐÃ XÁC NHẬN TUỔI
 VẬY LÀ XONG
 """
     },
-
     {
         "id": 2,
         "name": "Tut dame bản quyền tiktok",
@@ -52,7 +56,6 @@ Thần chú:
 Link DMCA Form: tiktok.com/legal/report/Copyright · URL Video Gốc · Mẫu Đơn Khiếu Nại Chuẩn
 """
     },
-
     {
         "id": 3,
         "name": "Tut tick xanh",
@@ -85,7 +88,6 @@ Bước 6:
 Gửi và chờ bú, ae làm từ 6h - 17h giờ việt nam thì sẽ rep trong ngày nhé, làm giờ muộn thì sang ngày sau sẽ rep, thường thì 1-16 tiếng có kết quả.
 """
     },
-
     {
         "id": 4,
         "name": "Tut mở chat",
@@ -108,7 +110,6 @@ Nội dung kháng nghị:
 Lưu ý: Sau khi làm xong, treo nick và không nhắn tin bừa bãi trong 1 đến 2 giờ để hệ thống tự động nhả tính năng.
 """
     },
-
     {
         "id": 5,
         "name": "Tut Dame phiếu",
@@ -129,7 +130,6 @@ Kính gửi TikTok! Đề nghị khẩn cấp kiểm tra tài khoản @idnannhan
 Up Trang Cá Nhân
 """
     },
-
     {
         "id": 6,
         "name": "Tut Dame zalo",
@@ -177,7 +177,6 @@ Bước 8:
 (Lưu ý: nếu chưa có dấu hiệu thì làm lại các bước 3-4 lần, mỗi lần mỗi email khác nhau!)
 """
     },
-
 ]
 
 ITEMS_PER_PAGE = 5
@@ -186,6 +185,11 @@ ITEMS_PER_PAGE = 5
 # CODE HỆ THỐNG (KHÔNG CẦN SỬA)
 # ============================================================
 
+import os
+import re
+import signal
+import subprocess
+import sys
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 
@@ -206,6 +210,18 @@ Phone: 0775531924
 Dịch Vụ mxh - Buff mxh - mã nguồn tool Ib
 
 👉 Nhấn /menu để xem thông tin."""
+
+# Trạng thái chờ nhập mục tiêu cho /buff: user_id -> True
+BUFF_WAIT = set()
+
+# Danh sách tiến trình buff đang chạy: user_id -> {mục_tiêu: Popen}
+BUFF_PROCS: dict[int, dict[str, subprocess.Popen]] = {}
+
+# Mẫu nhận diện
+RE_USERNAME = re.compile(r"^[a-zA-Z0-9._]{2,24}$")
+RE_VIDEO_ID = re.compile(r"^\d{10,}$")
+RE_VIDEO_URL = re.compile(r"tiktok\.com/@[^/]+/(?:video|photo)/\d+", re.I)
+RE_PREFIX = re.compile(r"^(follow|like|view|both)\s*[:|]\s*(.+)$", re.I)
 
 
 def get_menu_page(page=0):
@@ -263,7 +279,7 @@ async def handle_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if user_id in authenticated_users:
         return
-    if text in PASSWORD:  # <-- ĐÃ SỬA THÀNH IN
+    if text in PASSWORD:
         authenticated_users.add(user_id)
         await update.message.reply_text(INTRO_TEXT)
     else:
@@ -312,14 +328,177 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
 
+# ============================================================
+# PHÂN LOẠI MỤC TIÊU BUFF
+# ============================================================
+
+def parse_target(raw: str) -> tuple[str | None, str, str]:
+    """Trả (mode, value, lỗi). mode: follow/like/view/both."""
+    s = (raw or "").strip()
+    if not s:
+        return None, "", "rỗng"
+    m = RE_PREFIX.match(s)
+    if m:
+        mode = m.group(1).lower()
+        val = m.group(2).strip()
+    else:
+        mode = ""
+        val = s
+    if RE_VIDEO_URL.search(val):
+        return (mode or "like"), val, ""
+    if RE_VIDEO_ID.match(val):
+        return (mode or "like"), val, ""
+    if RE_USERNAME.match(val):
+        return (mode or "follow"), val, ""
+    return None, val, "không khớp mẫu username/link video"
+
+
+def build_cmd(mode: str, value: str) -> list[str]:
+    """Tạo lệnh gọi fl.py."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fl.py")
+    cmd = [sys.executable, script, value]
+    if mode == "follow":
+        cmd += ["-m", "follow"]
+    elif mode == "like":
+        cmd += ["-m", "like"]
+    elif mode == "view":
+        cmd += ["-m", "view"]
+    elif mode == "both":
+        cmd += ["-m", "like+view"]
+    return cmd
+
+
+def start_buff(user_id: int, mode: str, value: str) -> tuple[bool, str]:
+    """Khởi chạy fl.py cho một mục tiêu. Trả (thành công, thông điệp)."""
+    safe = re.sub(r"[^a-zA-Z0-9._-]", "_", value)[:40]
+    log_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        f"buff_{safe}.log"
+    )
+    cmd = build_cmd(mode, value)
+    try:
+        log_f = open(log_path, "ab")
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception as e:
+        return False, f"lỗi khởi chạy: {e}"
+    BUFF_PROCS.setdefault(user_id, {})[value] = proc
+    return True, f"PID {proc.pid} → log {os.path.basename(log_path)}"
+
+
+# ============================================================
+# LỆNH /buff, /status, /stopbuff
+# ============================================================
+
+async def buff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in authenticated_users:
+        await update.message.reply_text("⛔ Bạn chưa xác thực!")
+        return
+    BUFF_WAIT.add(user_id)
+    await update.message.reply_text(
+        "🎯 Nhập mục tiêu cần buff:\n\n"
+        "- Username TikTok (không có @) → Follow\n"
+        "- Link video TikTok hoặc Video ID → Like (tim)\n"
+        "- Tiền tố tùy chọn: like:, view:, both:\n"
+        "- Nhiều mục tiêu cách nhau bằng dấu phẩy"
+    )
+
+
+async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in authenticated_users:
+        await update.message.reply_text("⛔ Bạn chưa xác thực!")
+        return
+    procs = BUFF_PROCS.get(user_id, {})
+    if not procs:
+        await update.message.reply_text("📭 Không có tiến trình buff nào.")
+        return
+    lines = ["📊 Tiến trình buff:"]
+    for value, proc in procs.items():
+        rc = proc.poll()
+        state = "đang chạy" if rc is None else f"đã dừng (mã {rc})"
+        lines.append(f"- {value}: {state}")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def stopbuff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in authenticated_users:
+        await update.message.reply_text("⛔ Bạn chưa xác thực!")
+        return
+    procs = BUFF_PROCS.get(user_id, {})
+    if not procs:
+        await update.message.reply_text("📭 Không có tiến trình buff nào để dừng.")
+        return
+    stopped = []
+    for value, proc in procs.items():
+        if proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except Exception:
+                proc.terminate()
+            stopped.append(value)
+    BUFF_PROCS[user_id] = {}
+    await update.message.reply_text(
+        f"🛑 Đã dừng {len(stopped)} tiến trình:\n" + "\n".join(f"- {v}" for v in stopped)
+    )
+
+
+# ============================================================
+# XỬ LÝ TIN NHẮN VĂN BẢN
+# ============================================================
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    text = update.message.text.strip()
+    if user_id not in authenticated_users:
+        if text in PASSWORD:
+            authenticated_users.add(user_id)
+            await update.message.reply_text(INTRO_TEXT)
+        else:
+            await update.message.reply_text(
+                "❌ <b>Mật khẩu sai!</b>\nVui lòng nhập lại:",
+                parse_mode="HTML"
+            )
+        return
+    if user_id in BUFF_WAIT:
+        BUFF_WAIT.discard(user_id)
+        items = [x.strip() for x in text.split(",") if x.strip()]
+        if not items:
+            await update.message.reply_text("⚠️ Danh sách rỗng. Gửi /buff để thử lại.")
+            return
+        results = []
+        for raw in items:
+            mode, value, err = parse_target(raw)
+            if err:
+                results.append(f"⚠️ {raw}: từ chối — {err}")
+                continue
+            ok, msg = start_buff(user_id, mode, value)
+            if ok:
+                results.append(f"✅ {value} [{mode.upper()}] → {msg}")
+            else:
+                results.append(f"❌ {value}: {msg}")
+        await update.message.reply_text("\n".join(results))
+        return
+
+
 def main():
     print("🤖 Yul bot đang khởi động...")
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("menu", menu_cmd))
     app.add_handler(CommandHandler("help", menu_cmd))
+    app.add_handler(CommandHandler("buff", buff_cmd))
+    app.add_handler(CommandHandler("status", status_cmd))
+    app.add_handler(CommandHandler("stopbuff", stopbuff_cmd))
     app.add_handler(CallbackQueryHandler(handle_button))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_password))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     print("✅ Bot Yul sẵn sàng!")
     app.run_polling()
 
