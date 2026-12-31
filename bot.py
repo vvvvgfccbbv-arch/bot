@@ -376,6 +376,8 @@ def build_cmd(mode: str, value: str) -> list[str]:
         "-u", value,
         "--web", "2",
         "--turnstile", "camoufox",
+        "--plain",
+        "--turnstile-timeout", "120",
         "-w", "8",
         "-c", "2",
         "--pace", "2.0",
