@@ -391,6 +391,12 @@ def log_path_for(value: str) -> str:
 def start_buff(user_id: int, mode: str, value: str) -> tuple[bool, str, str]:
     """Khởi chạy fl.py cho một mục tiêu. Trả (thành công, thông điệp, log_path)."""
     log_path = log_path_for(value)
+    # Xoá log cũ để tránh đọc lại nội dung cũ
+    try:
+        if os.path.exists(log_path):
+            open(log_path, "w").close()
+    except Exception:
+        pass
     cmd = build_cmd(mode, value)
     try:
         log_f = open(log_path, "ab")
@@ -430,47 +436,46 @@ def escape_html(text: str) -> str:
 
 
 async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str, proc: subprocess.Popen, path: str):
-    """Đọc log mới và gửi về Telegram khi tiến trình còn chạy."""
+    """Đọc log mới và gửi về Telegram khi tiến trình còn chạy, chống spam."""
     last_size = os.path.getsize(path) if os.path.exists(path) else 0
-    buffer = ""
+    last_content = ""
     while True:
-        await asyncio.sleep(3)
+        await asyncio.sleep(5)
         alive = proc.poll() is None
+        chunk = ""
         if os.path.exists(path):
             try:
+                size = os.path.getsize(path)
+                if size < last_size:
+                    last_size = 0
                 with open(path, "r", encoding="utf-8", errors="replace") as f:
                     f.seek(last_size)
                     chunk = f.read()
                     last_size = f.tell()
             except Exception:
                 chunk = ""
-            if chunk:
-                buffer += chunk
-                lines = buffer.splitlines(True)
-                buffer = ""
-                out = []
-                for line in lines:
-                    if line.endswith("\n"):
-                        out.append(line.rstrip("\n"))
-                    else:
-                        buffer = line
-                if out:
-                    msg = "\n".join(out[-10:])
-                    if len(msg) > 3500:
-                        msg = msg[-3500:]
-                    try:
-                        await context.bot.send_message(
-                            chat_id=chat_id,
-                            text=f"📜 <b>{value}</b>:\n<pre>{escape_html(msg)}</pre>",
-                            parse_mode="HTML"
-                        )
-                    except Exception:
-                        pass
+        if chunk:
+            lines = [ln for ln in chunk.splitlines() if ln.strip()]
+            # Bỏ dòng lặp lại với lần gửi trước
+            filtered = [ln for ln in lines if ln != last_content]
+            if filtered:
+                msg = "\n".join(filtered[-5:])
+                if len(msg) > 3000:
+                    msg = msg[-3000:]
+                last_content = filtered[-1]
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=f"📜 <b>{escape_html(value)}</b>:\n<pre>{escape_html(msg)}</pre>",
+                        parse_mode="HTML"
+                    )
+                except Exception:
+                    pass
         if not alive:
             try:
                 await context.bot.send_message(
                     chat_id=chat_id,
-                    text=f"✅ Tiến trình <b>{value}</b> đã kết thúc (mã {proc.returncode}).",
+                    text=f"✅ Tiến trình <b>{escape_html(value)}</b> đã kết thúc (mã {proc.returncode}).",
                     parse_mode="HTML"
                 )
             except Exception:
