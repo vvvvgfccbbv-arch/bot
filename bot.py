@@ -227,6 +227,13 @@ RE_VIDEO_ID = re.compile(r"^\d{10,}$")
 RE_VIDEO_URL = re.compile(r"tiktok\.com/@[^/]+/(?:video|photo)/\d+", re.I)
 RE_PREFIX = re.compile(r"^(follow|like|view|both)\s*[:|]\s*(.+)$", re.I)
 
+# Lọc mã màu ANSI
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
+
 
 def get_menu_page(page=0):
     total_pages = (len(FEATURES) + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE
@@ -358,13 +365,13 @@ def parse_target(raw: str) -> tuple[str | None, str, str]:
 
 
 def build_cmd(mode: str, value: str) -> list[str]:
-    """Tạo lệnh gọi fl.py, giới hạn luồng và tắt tương tác."""
+    """Tạo lệnh gọi fl.py, dùng Camoufox giải Turnstile."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fl.py")
     cmd = [
         sys.executable, script,
         "-u", value,
         "--web", "2",
-        "--turnstile", "off",
+        "--turnstile", "camoufox",
         "-w", "8",
         "-c", "2",
         "--pace", "2.0",
@@ -391,7 +398,6 @@ def log_path_for(value: str) -> str:
 def start_buff(user_id: int, mode: str, value: str) -> tuple[bool, str, str]:
     """Khởi chạy fl.py cho một mục tiêu. Trả (thành công, thông điệp, log_path)."""
     log_path = log_path_for(value)
-    # Xoá log cũ để tránh đọc lại nội dung cũ
     try:
         if os.path.exists(log_path):
             open(log_path, "w").close()
@@ -423,7 +429,7 @@ def read_log_tail(path: str, lines: int = 15) -> str:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             data = f.readlines()
-        tail = "".join(data[-lines:]).strip()
+        tail = strip_ansi("".join(data[-lines:])).strip()
         if len(tail) > 3500:
             tail = tail[-3500:]
         return tail
@@ -455,8 +461,7 @@ async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str
             except Exception:
                 chunk = ""
         if chunk:
-            lines = [ln for ln in chunk.splitlines() if ln.strip()]
-            # Bỏ dòng lặp lại với lần gửi trước
+            lines = [strip_ansi(ln) for ln in chunk.splitlines() if ln.strip()]
             filtered = [ln for ln in lines if ln != last_content]
             if filtered:
                 msg = "\n".join(filtered[-5:])
