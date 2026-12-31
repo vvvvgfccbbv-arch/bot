@@ -1,7 +1,7 @@
 # ============================================================
 # BOT TELEGRAM - YUL
 # File: bot.py
-# Chức năng: Menu dịch vụ, xác thực, /buff gọi fl.py
+# Chức năng: Menu dịch vụ, xác thực, /buff gọi fl.py, log realtime
 # ============================================================
 
 # ============================================================
@@ -185,6 +185,7 @@ ITEMS_PER_PAGE = 5
 # CODE HỆ THỐNG (KHÔNG CẦN SỬA)
 # ============================================================
 
+import asyncio
 import os
 import re
 import signal
@@ -211,11 +212,14 @@ Dịch Vụ mxh - Buff mxh - mã nguồn tool Ib
 
 👉 Nhấn /menu để xem thông tin."""
 
-# Trạng thái chờ nhập mục tiêu cho /buff: user_id -> True
+# Trạng thái chờ nhập mục tiêu cho /buff
 BUFF_WAIT = set()
 
-# Danh sách tiến trình buff đang chạy: user_id -> {mục_tiêu: Popen}
+# Tiến trình buff: user_id -> {giá_trị: Popen}
 BUFF_PROCS: dict[int, dict[str, subprocess.Popen]] = {}
+
+# Tác vụ theo dõi log: (chat_id, value) -> asyncio.Task
+LOG_WATCHERS: dict[tuple[int, str], asyncio.Task] = {}
 
 # Mẫu nhận diện
 RE_USERNAME = re.compile(r"^[a-zA-Z0-9._]{2,24}$")
@@ -376,13 +380,17 @@ def build_cmd(mode: str, value: str) -> list[str]:
     return cmd
 
 
-def start_buff(user_id: int, mode: str, value: str) -> tuple[bool, str]:
-    """Khởi chạy fl.py cho một mục tiêu. Trả (thành công, thông điệp)."""
+def log_path_for(value: str) -> str:
     safe = re.sub(r"[^a-zA-Z0-9._-]", "_", value)[:40]
-    log_path = os.path.join(
+    return os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         f"buff_{safe}.log"
     )
+
+
+def start_buff(user_id: int, mode: str, value: str) -> tuple[bool, str, str]:
+    """Khởi chạy fl.py cho một mục tiêu. Trả (thành công, thông điệp, log_path)."""
+    log_path = log_path_for(value)
     cmd = build_cmd(mode, value)
     try:
         log_f = open(log_path, "ab")
@@ -394,13 +402,93 @@ def start_buff(user_id: int, mode: str, value: str) -> tuple[bool, str]:
             start_new_session=True,
         )
     except Exception as e:
-        return False, f"lỗi khởi chạy: {e}"
+        return False, f"lỗi khởi chạy: {e}", log_path
     BUFF_PROCS.setdefault(user_id, {})[value] = proc
-    return True, f"PID {proc.pid} → log {os.path.basename(log_path)}"
+    return True, f"PID {proc.pid} → log {os.path.basename(log_path)}", log_path
 
 
 # ============================================================
-# LỆNH /buff, /status, /stopbuff
+# ĐỌC LOG VÀ THEO DÕI REALTIME
+# ============================================================
+
+def read_log_tail(path: str, lines: int = 15) -> str:
+    if not os.path.exists(path):
+        return ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            data = f.readlines()
+        tail = "".join(data[-lines:]).strip()
+        if len(tail) > 3500:
+            tail = tail[-3500:]
+        return tail
+    except Exception:
+        return ""
+
+
+def escape_html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+async def watch_log(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str, proc: subprocess.Popen, path: str):
+    """Đọc log mới và gửi về Telegram khi tiến trình còn chạy."""
+    last_size = os.path.getsize(path) if os.path.exists(path) else 0
+    buffer = ""
+    while True:
+        await asyncio.sleep(3)
+        alive = proc.poll() is None
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    f.seek(last_size)
+                    chunk = f.read()
+                    last_size = f.tell()
+            except Exception:
+                chunk = ""
+            if chunk:
+                buffer += chunk
+                lines = buffer.splitlines(True)
+                buffer = ""
+                out = []
+                for line in lines:
+                    if line.endswith("\n"):
+                        out.append(line.rstrip("\n"))
+                    else:
+                        buffer = line
+                if out:
+                    msg = "\n".join(out[-10:])
+                    if len(msg) > 3500:
+                        msg = msg[-3500:]
+                    try:
+                        await context.bot.send_message(
+                            chat_id=chat_id,
+                            text=f"📜 <b>{value}</b>:\n<pre>{escape_html(msg)}</pre>",
+                            parse_mode="HTML"
+                        )
+                    except Exception:
+                        pass
+        if not alive:
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=f"✅ Tiến trình <b>{value}</b> đã kết thúc (mã {proc.returncode}).",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
+            break
+
+
+def start_log_watcher(context: ContextTypes.DEFAULT_TYPE, chat_id: int, value: str, proc: subprocess.Popen, path: str):
+    key = (chat_id, value)
+    old = LOG_WATCHERS.get(key)
+    if old and not old.done():
+        old.cancel()
+    task = asyncio.create_task(watch_log(context, chat_id, value, proc, path))
+    LOG_WATCHERS[key] = task
+
+
+# ============================================================
+# LỆNH /buff, /status, /logs, /stopbuff
 # ============================================================
 
 async def buff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -427,12 +515,42 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not procs:
         await update.message.reply_text("📭 Không có tiến trình buff nào.")
         return
-    lines = ["📊 Tiến trình buff:"]
+    lines = ["📊 <b>Tiến trình buff:</b>"]
     for value, proc in procs.items():
         rc = proc.poll()
-        state = "đang chạy" if rc is None else f"đã dừng (mã {rc})"
-        lines.append(f"- {value}: {state}")
-    await update.message.reply_text("\n".join(lines))
+        state = "🟢 đang chạy" if rc is None else f"🔴 đã dừng (mã {rc})"
+        lines.append(f"- <b>{escape_html(value)}</b>: {state}")
+        tail = read_log_tail(log_path_for(value), 10)
+        if tail:
+            lines.append(f"<pre>{escape_html(tail)}</pre>")
+    text = "\n".join(lines)
+    if len(text) > 4000:
+        text = text[:4000] + "\n..."
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
+async def logs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in authenticated_users:
+        await update.message.reply_text("⛔ Bạn chưa xác thực!")
+        return
+    args = context.args
+    if not args:
+        procs = BUFF_PROCS.get(user_id, {})
+        if not procs:
+            await update.message.reply_text("📭 Không có mục tiêu nào. Dùng /logs <mục_tiêu>.")
+            return
+        value = next(iter(procs))
+    else:
+        value = args[0].strip()
+    tail = read_log_tail(log_path_for(value), 20)
+    if not tail:
+        await update.message.reply_text(f"📭 Không có log cho {value}.")
+        return
+    msg = f"📜 Log <b>{escape_html(value)}</b>:\n<pre>{escape_html(tail)}</pre>"
+    if len(msg) > 4000:
+        msg = msg[:4000] + "\n..."
+    await update.message.reply_text(msg, parse_mode="HTML")
 
 
 async def stopbuff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -464,6 +582,7 @@ async def stopbuff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
+    chat_id = update.effective_chat.id
     text = update.message.text.strip()
     if user_id not in authenticated_users:
         if text in PASSWORD:
@@ -485,14 +604,16 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for raw in items:
             mode, value, err = parse_target(raw)
             if err:
-                results.append(f"⚠️ {raw}: từ chối — {err}")
+                results.append(f"⚠️ {escape_html(raw)}: từ chối — {escape_html(err)}")
                 continue
-            ok, msg = start_buff(user_id, mode, value)
+            ok, msg, log_path = start_buff(user_id, mode, value)
             if ok:
-                results.append(f"✅ {value} [{mode.upper()}] → {msg}")
+                results.append(f"✅ {escape_html(value)} [{mode.upper()}] → {escape_html(msg)}")
+                proc = BUFF_PROCS[user_id][value]
+                start_log_watcher(context, chat_id, value, proc, log_path)
             else:
-                results.append(f"❌ {value}: {msg}")
-        await update.message.reply_text("\n".join(results))
+                results.append(f"❌ {escape_html(value)}: {escape_html(msg)}")
+        await update.message.reply_text("\n".join(results), parse_mode="HTML")
         return
 
 
@@ -504,6 +625,7 @@ def main():
     app.add_handler(CommandHandler("help", menu_cmd))
     app.add_handler(CommandHandler("buff", buff_cmd))
     app.add_handler(CommandHandler("status", status_cmd))
+    app.add_handler(CommandHandler("logs", logs_cmd))
     app.add_handler(CommandHandler("stopbuff", stopbuff_cmd))
     app.add_handler(CallbackQueryHandler(handle_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
