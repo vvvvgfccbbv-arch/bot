@@ -37,4 +37,5 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY bot.py .
 COPY fl.py .
 
-CMD ["python", "bot.py"]
+# Khởi chạy Xvfb và bot, dọn lock trước khi chạy
+CMD ["sh", "-c", "rm -f /tmp/.X99-lock && Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp & sleep 2 && export DISPLAY=:99 && python bot.py"]
